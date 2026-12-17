@@ -1,5 +1,4 @@
 import { BinaryField, ExifDateTime } from 'exiftool-vendored';
-import { DateTime } from 'luxon';
 import { R_OK } from 'node:constants';
 import { randomBytes } from 'node:crypto';
 import { Stats } from 'node:fs';
@@ -279,28 +278,30 @@ describe(MetadataService.name, () => {
       });
     });
 
-    it('should determine dateTimeOriginal regardless of the server time zone', async () => {
-      process.env.TZ = 'America/Los_Angeles';
-      const asset = AssetFactory.create();
-      mocks.assetJob.getForMetadataExtraction.mockResolvedValue(getForMetadataExtraction(asset));
-      mockReadTags({ DateTimeOriginal: '2022:01:01 00:00:00' });
+    it.each([
+      ['America/Los_Angeles', 'UTC-08:00', '2022-01-01T08:00:00.000Z'],
+      ['Europe/Paris', 'UTC+01:00', '2021-12-31T23:00:00.000Z'],
+    ])(
+      'should read a timestamp without timezone info in the server time zone %s',
+      async (zone, timeZone, dateTimeOriginal) => {
+        process.env.TZ = zone;
+        const asset = AssetFactory.create();
+        mocks.assetJob.getForMetadataExtraction.mockResolvedValue(getForMetadataExtraction(asset));
+        mockReadTags({ DateTimeOriginal: '2022:01:01 00:00:00' });
 
-      await sut.handleMetadataExtraction({ id: asset.id });
-      expect(mocks.asset.upsertExif).toHaveBeenCalledWith(
-        expect.objectContaining({
-          exif: expect.objectContaining({
-            dateTimeOriginal: new Date('2022-01-01T00:00:00.000Z'),
+        await sut.handleMetadataExtraction({ id: asset.id });
+        expect(mocks.asset.upsertExif).toHaveBeenCalledWith(
+          expect.objectContaining({
+            exif: expect.objectContaining({ dateTimeOriginal: new Date(dateTimeOriginal), timeZone }),
+            lockedPropertiesBehavior: 'skip',
           }),
-          lockedPropertiesBehavior: 'skip',
-        }),
-      );
-
-      expect(mocks.asset.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          localDateTime: new Date('2022-01-01T00:00:00.000Z'),
-        }),
-      );
-    });
+        );
+        // the captured wall clock is preserved, only the interpretation changes
+        expect(mocks.asset.update).toHaveBeenCalledWith(
+          expect.objectContaining({ localDateTime: new Date('2022-01-01T00:00:00.000Z') }),
+        );
+      },
+    );
 
     it('should handle lists of numbers', async () => {
       const asset = AssetFactory.create();
@@ -1183,7 +1184,8 @@ describe(MetadataService.name, () => {
             orientation: tags.Orientation?.toString(),
             profileDescription: tags.ProfileDescription,
             projectionType: 'EQUIRECTANGULAR',
-            timeZone: tags.zone,
+            // the offset in the raw value wins over the zone tag
+            timeZone: 'UTC+00:00',
             rating: tags.Rating,
             country: null,
             state: null,
@@ -1198,7 +1200,7 @@ describe(MetadataService.name, () => {
           id: asset.id,
           duration: null,
           fileCreatedAt: dateForTest,
-          localDateTime: DateTime.fromISO('1970-01-01T00:00:00.000Z').toJSDate(),
+          localDateTime: new Date('1970-01-01T11:30:00.000Z'),
         }),
       );
     });
@@ -1226,7 +1228,7 @@ describe(MetadataService.name, () => {
       expect(mocks.asset.upsertExif).toHaveBeenCalledWith(
         expect.objectContaining({
           exif: expect.objectContaining({
-            timeZone: 'UTC+0',
+            timeZone: 'UTC+00:00',
           }),
           lockedPropertiesBehavior: 'skip',
         }),
